@@ -842,9 +842,14 @@ function publisher_copoilot_setting_page_callback() {
                         </div>
                     </div>
                 </div>
-                <div class="mt-3">
+                <div class="mt-3 d-flex flex-wrap align-items-center gap-2">
                     <button type="submit" class="btn btn-icon-primary btn-icon w-auto px-4" style="height: 40px;">ذخیره تنظیمات شبکه</button>
+                    <input type="url" id="i8NetworkTestTargetUrl" value="https://www.afkarnews.com/feeds/" placeholder="آدرس تست (مثلاً فید افکارنیوز)" class="i8-input" style="max-width: 280px; height: 40px; direction: ltr; text-align: left; font-size: 12px; font-weight: 500;" title="آدرس فیدی که می‌خواهید ارتباط از طریق پروکسی یا رله به آن تست شود">
+                    <button type="button" id="i8TestNetworkBtn" class="btn w-auto px-3" style="height: 40px; background:#f0fdf4; color:#15803d; border:1px solid #bbf7d0; border-radius:10px; font-size:13px; font-weight:600;">
+                        تست ارتباط پروکسی / رله
+                    </button>
                 </div>
+                <div id="i8NetworkTestResultBox" class="mt-3" style="display:none; padding: 12px 16px; border-radius: 10px; border: 1px solid #e2e8f0; background: #f8fafc; font-size: 13px;"></div>
             </form>
         </div>
 
@@ -1290,6 +1295,48 @@ function publisher_copoilot_setting_page_callback() {
                         i8ShowResourceToast('کد fetch-relay.php کپی شد.', false);
                     });
                 }
+            });
+
+            // Live Proxy & Relay Connection Test
+            var i8TestNetworkNonce = '<?php echo esc_js(wp_create_nonce('i8_test_network_nonce')); ?>';
+            $('#i8TestNetworkBtn').on('click', function() {
+                var $btn = $(this);
+                var $box = $('#i8NetworkTestResultBox');
+                var proxyVal = $('input[name="i8_fetch_proxy_url"]').val() || '';
+                var relayVal = $('textarea[name="i8_fetch_relay_url"]').val() || '';
+                var testUrl  = $('#i8NetworkTestTargetUrl').val() || 'https://www.afkarnews.com/feeds/';
+
+                $btn.prop('disabled', true).text('در حال تست...');
+                $box.show().html('<span style="color:#475569;">در حال بررسی ارتباط...</span>');
+
+                $.post(ajaxurl, {
+                    action: 'i8_test_proxy_relay',
+                    nonce: i8TestNetworkNonce,
+                    proxy_url: proxyVal,
+                    relay_urls: relayVal,
+                    test_url: testUrl
+                }).done(function(res) {
+                    if (res && res.success && res.data && res.data.results) {
+                        var html = '<div style="display:flex; flex-direction:column; gap:6px;">';
+                        $.each(res.data.results, function(i, item) {
+                            var color = item.ok ? '#15803d' : '#b91c1c';
+                            var icon  = item.ok ? '✔' : '✖';
+                            html += '<div style="color:' + color + '; font-weight:600;">' +
+                                    icon + ' ' + $('<div>').text(item.label).html() + ': ' +
+                                    '<span style="font-weight:500;">' + $('<div>').text(item.message).html() + '</span>' +
+                                    '</div>';
+                        });
+                        html += '</div>';
+                        $box.html(html);
+                    } else {
+                        var errMsg = (res && res.data && res.data.message) ? res.data.message : 'خطا در اجرای تست.';
+                        $box.html('<div style="color:#b91c1c; font-weight:600;">✖ ' + $('<div>').text(errMsg).html() + '</div>');
+                    }
+                }).fail(function() {
+                    $box.html('<div style="color:#b91c1c; font-weight:600;">✖ خطا در برقراری ارتباط AJAX با سرور وردپرس.</div>');
+                }).always(function() {
+                    $btn.prop('disabled', false).text('تست ارتباط پروکسی / رله');
+                });
             });
         });
     </script>

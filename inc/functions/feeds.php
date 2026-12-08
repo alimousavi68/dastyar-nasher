@@ -306,6 +306,163 @@ function fetch_rss_feed($url)
     return $rss_feed;
 }
 
+/**
+ * AJAX: Test configured or unsaved Proxy and Relay URLs on the spot.
+ */
+function i8_ajax_test_proxy_relay_handler()
+{
+    if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'i8_test_network_nonce')) {
+        wp_send_json_error(array('message' => 'خطای امنیتی (Nonce نامعتبر است).'), 403);
+    }
+    if (!current_user_can('manage_options')) {
+        wp_send_json_error(array('message' => 'شما دسترسی لازم را ندارید.'), 403);
+    }
+
+    $proxy_url  = isset($_POST['proxy_url']) ? sanitize_text_field(trim(wp_unslash($_POST['proxy_url']))) : '';
+    $raw_relays = isset($_POST['relay_urls']) ? sanitize_textarea_field(wp_unslash($_POST['relay_urls'])) : '';
+    $test_url   = isset($_POST['test_url']) ? esc_url_raw(trim(wp_unslash($_POST['test_url']))) : '';
+    if (empty($test_url)) {
+        $test_url = 'https://www.afkarnews.com/feeds/';
+    }
+
+    $results = array();
+
+    // 1. Test Proxy if provided
+    if (!empty($proxy_url)) {
+        $parts = parse_url($proxy_url);
+        if (!$parts || empty($parts['host'])) {
+            $results[] = array(
+                'label'   => 'پروکسی',
+                'ok'      => false,
+                'message' => 'فرمت آدرس پروکسی معتبر نیست (مثال: socks5://user:pass@ip:port).',
+            );
+        } else {
+            $t0 = microtime(true);
+            $ch = curl_init();
+            curl_setopt($ch, CURLOPT_URL, $test_url);
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+            curl_setopt($ch, CURLOPT_MAXREDIRS, 5);
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 20);
+            curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+            curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+            curl_setopt($ch, CURLOPT_ENCODING, '');
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
+            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36');
+
+            $scheme = isset($parts['scheme']) ? strtolower($parts['scheme']) : 'http';
+            $port   = isset($parts['port']) ? intval($parts['port']) : 0;
+            curl_setopt($ch, CURLOPT_PROXY, $parts['host'] . ($port ? ':' . $port : ''));
+            if ($scheme === 'socks5' || $scheme === 'socks5h') {
+                curl_setopt($ch, CURLOPT_PROXYTYPE, ($scheme === 'socks5h' && defined('CURLPROXY_SOCKS5_HOSTNAME')) ? CURLPROXY_SOCKS5_HOSTNAME : CURLPROXY_SOCKS5);
+            } elseif ($scheme === 'socks4') {
+                curl_setopt($ch, CURLOPT_PROXYTYPE, CURLPROXY_SOCKS4);
+            } else {
+                curl_setopt($ch, CURLOPT_PROXYTYPE, CURLPROXY_HTTP);
+            }
+            if (!empty($parts['user'])) {
+                curl_setopt($ch, CURLOPT_PROXYUSERPWD, $parts['user'] . (isset($parts['pass']) ? ':' . $parts['pass'] : ''));
+            }
+
+            $body = curl_exec($ch);
+            $errno = curl_errno($ch);
+            $err   = curl_error($ch);
+            $code  = intval(curl_getinfo($ch, CURLINFO_HTTP_CODE));
+            curl_close($ch);
+            $ms = round((microtime(true) - $t0) * 1000);
+
+            if ($body !== false && $errno === 0 && $code === 200 && !empty($body)) {
+                $results[] = array(
+                    'label'   => 'پروکسی (' . $parts['host'] . ')',
+                    'ok'      => true,
+                    'message' => sprintf('اتصال موفق (HTTP 200، %d میلی‌ثانیه)', $ms),
+                );
+            } else {
+                $msg = $errno ? ('cURL error ' . $errno . ': ' . $err) : ('کد وضعیت HTTP: ' . $code);
+                $results[] = array(
+                    'label'   => 'پروکسی (' . $parts['host'] . ')',
+                    'ok'      => false,
+                    'message' => $msg,
+                );
+            }
+        }
+    }
+
+    // 2. Test each Relay URL
+    $lines = preg_split('/[\r\n,]+/', $raw_relays);
+    $relay_idx = 0;
+    foreach ($lines as $line) {
+        $line = trim($line);
+        if (empty($line)) {
+            continue;
+        }
+        $relay_idx++;
+        $host_label = parse_url($line, PHP_URL_HOST) ?: ('#' . $relay_idx);
+
+        if (!preg_match('#^https?://#i', $line)) {
+            $results[] = array(
+                'label'   => 'رله ' . $relay_idx . ' (' . $host_label . ')',
+                'ok'      => false,
+                'message' => 'آدرس باید با http:// یا https:// شروع شود.',
+            );
+            continue;
+        }
+
+        if (strpos($line, '{url}') !== false) {
+            $final_relay = str_replace('{url}', rawurlencode($test_url), $line);
+        } elseif (preg_match('/[?&]url=$/i', $line)) {
+            $final_relay = $line . rawurlencode($test_url);
+        } else {
+            $final_relay = $line . (strpos($line, '?') !== false ? '&url=' : '?url=') . rawurlencode($test_url);
+        }
+
+        $t0 = microtime(true);
+        $e = 0;
+        $err = '';
+        $code = 0;
+        $body = i8_exec_curl_get($final_relay, false, $e, $err, $code);
+        $ms = round((microtime(true) - $t0) * 1000);
+
+        if ($body !== false && !empty($body)) {
+            $is_xml = (stripos($body, '<rss') !== false || stripos($body, '<feed') !== false || stripos($body, '<?xml') !== false);
+            $results[] = array(
+                'label'   => 'رله ' . $relay_idx . ' (' . $host_label . ')',
+                'ok'      => true,
+                'message' => sprintf('اتصال موفق (HTTP 200%s، %d میلی‌ثانیه)', $is_xml ? ' - فید معتبر' : '', $ms),
+            );
+        } else {
+            if ($e !== 0) {
+                $msg = 'cURL error ' . $e . ': ' . $err;
+            } elseif ($code === 403) {
+                $msg = 'خطای 403: مقدار token با $SECRET داخل فایل fetch-relay.php مطابقت ندارد.';
+            } elseif ($code === 404) {
+                $msg = 'خطای 404: فایل fetch-relay.php در این مسیر پیدا نشد.';
+            } elseif ($code === 200) {
+                $msg = 'رله پاسخ داد اما محتوای دریافتی خالی بود.';
+            } else {
+                $msg = 'خطا با کد وضعیت HTTP: ' . $code;
+            }
+            $results[] = array(
+                'label'   => 'رله ' . $relay_idx . ' (' . $host_label . ')',
+                'ok'      => false,
+                'message' => $msg,
+            );
+        }
+    }
+
+    if (empty($results)) {
+        wp_send_json_error(array('message' => 'لطفاً ابتدا حداقل یک آدرس پروکسی یا آدرس Relay وارد کنید.'));
+    }
+
+    wp_send_json_success(array(
+        'test_url' => $test_url,
+        'results'  => $results,
+    ));
+}
+add_action('wp_ajax_i8_test_proxy_relay', 'i8_ajax_test_proxy_relay_handler');
+
 // Function to check if an item already exists in the database
 function custom_rss_parser_item_exists($guid)
 {
