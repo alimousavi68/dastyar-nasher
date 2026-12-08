@@ -80,8 +80,15 @@ function check_post_link_status($encoded_url)
     curl_setopt($ch, CURLOPT_URL, $encoded_url); // آدرس URL
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true); // بازگشت پاسخ به‌جای نمایش مستقیم
     curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true); // دنبال کردن ریدایرکت‌ها
+    curl_setopt($ch, CURLOPT_MAXREDIRS, 5);
     curl_setopt($ch, CURLOPT_HEADER, true); // بازگشت هدرها
     curl_setopt($ch, CURLOPT_NOBODY, false); // واکشی محتوای صفحه
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 15);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 25);
+    curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
+    curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36');
 
     // اجرای درخواست
     $content = curl_exec($ch);
@@ -213,7 +220,9 @@ function fetch_html_with_curl($url)
     curl_setopt($ch, CURLOPT_HTTPHEADER, $selectedHeaders);           // ارسال هدرهای انتخاب شده
     curl_setopt($ch, CURLOPT_COOKIEJAR, 'cookie.txt');                // ذخیره کوکی‌ها
     curl_setopt($ch, CURLOPT_COOKIEFILE, 'cookie.txt');               // استفاده از کوکی‌ها
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 15);
     curl_setopt($ch, CURLOPT_TIMEOUT, 30);                          // محدودیت زمانی - افزایش برای سایت‌های کند
+    curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
     curl_setopt($ch, CURLOPT_HEADER, true);                         // دریافت هدرها همراه با بدنه (جداسازی بعداً)
     curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);    // استفاده از HTTP/1.1
     curl_setopt($ch, CURLOPT_ENCODING, "");                         // اجازه به cURL برای مدیریت فشرده‌سازی

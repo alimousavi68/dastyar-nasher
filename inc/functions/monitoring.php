@@ -43,17 +43,48 @@ function i8_schedule_daily_monitoring()
     if (!wp_next_scheduled('i8_daily_monitoring_event')) {
         wp_schedule_event(time(), 'daily', 'i8_daily_monitoring_event');
     }
+    if (!wp_next_scheduled('i8_daily_monitoring_cleanup_event')) {
+        wp_schedule_event(time(), 'daily', 'i8_daily_monitoring_cleanup_event');
+    }
 }
 
 add_action('i8_daily_monitoring_event', 'i8_run_daily_monitoring');
+add_action('i8_daily_monitoring_cleanup_event', 'i8_cleanup_old_monitoring_errors');
 add_action('i8_action_check_single_resource', 'i8_process_resource_check', 10, 1);
 
 /**
- * Main function to run daily monitoring for all resources
+ * Periodically clean up stale pending retries (>24h) and old monitoring error logs (>7 days).
+ */
+function i8_cleanup_old_monitoring_errors()
+{
+    global $wpdb;
+    $table_errors = $wpdb->prefix . 'i8_monitoring_errors';
+    if ($wpdb->get_var("SHOW TABLES LIKE '$table_errors'") != $table_errors) {
+        return;
+    }
+
+    $now = current_time('mysql');
+    // Remove stale pending_retry records older than 24 hours
+    $wpdb->query($wpdb->prepare(
+        "DELETE FROM $table_errors WHERE status = 'pending_retry' AND last_checked < DATE_SUB(%s, INTERVAL 1 DAY)",
+        $now
+    ));
+    // Remove old error logs not checked/updated in the last 7 days
+    $wpdb->query($wpdb->prepare(
+        "DELETE FROM $table_errors WHERE last_checked < DATE_SUB(%s, INTERVAL 7 DAY)",
+        $now
+    ));
+}
+
+/**
+ * Main function to run daily monitoring for all active resources
  */
 function i8_run_daily_monitoring()
 {
-    $resources = get_resources_details();
+    $resources = function_exists('i8_get_active_resources_details')
+        ? i8_get_active_resources_details()
+        : get_resources_details();
+
     if (!$resources) {
         return;
     }
@@ -61,11 +92,14 @@ function i8_run_daily_monitoring()
     foreach ($resources as $resource) {
         $resource_id = intval($resource->resource_id);
         if (function_exists('as_enqueue_async_action')) {
+            if (function_exists('as_has_scheduled_action') && as_has_scheduled_action('i8_action_check_single_resource', array('resource_id' => $resource_id), 'i8_monitoring')) {
+                continue;
+            }
             as_enqueue_async_action(
-                'i8_action_check_single_resource', 
-                array('resource_id' => $resource_id), 
-                'i8_monitoring', 
-                true
+                'i8_action_check_single_resource',
+                array('resource_id' => $resource_id),
+                'i8_monitoring',
+                false
             );
         } else {
             i8_process_resource_check($resource_id);
@@ -77,7 +111,7 @@ function i8_run_daily_monitoring()
 /**
  * Process single resource check (used in cron or manual trigger)
  */
-function i8_process_resource_check($resource_id)
+function i8_process_resource_check($resource_id, $force_immediate_report = false)
 {
     global $wpdb;
     $table_errors = $wpdb->prefix . 'i8_monitoring_errors';
@@ -132,38 +166,57 @@ function i8_process_resource_check($resource_id)
         )) ?: 'نامشخص';
 
         if (!$existing) {
-            // First time failing, initiate pending_retry and schedule first retry in 10 minutes
-            $wpdb->insert(
-                $table_errors,
-                array(
-                    'resource_id' => $resource_id,
-                    'resource_name' => $resource_name,
-                    'error_type' => $error_type,
-                    'error_message' => $error_message,
-                    'stack_trace' => $stack_trace,
-                    'first_occurrence' => $now,
-                    'last_checked' => $now,
-                    'retry_count' => 1,
-                    'status' => 'pending_retry',
-                    'consecutive_success_count' => 0
-                )
-            );
-
-            // Schedule first retry in 10 minutes using Action Scheduler
-            if (function_exists('as_enqueue_async_action')) {
-                as_schedule_single_action(
-                    time() + 600,
-                    'i8_retry_resource_monitoring_action',
-                    array('resource_id' => $resource_id),
-                    'i8_monitoring'
+            if ($force_immediate_report) {
+                $wpdb->insert(
+                    $table_errors,
+                    array(
+                        'resource_id'               => $resource_id,
+                        'resource_name'             => $resource_name,
+                        'error_type'                => $error_type,
+                        'error_message'             => $error_message,
+                        'stack_trace'               => $stack_trace,
+                        'first_occurrence'          => $now,
+                        'last_checked'              => $now,
+                        'retry_count'               => 1,
+                        'status'                    => 'active_error',
+                        'consecutive_success_count' => 0
+                    )
                 );
+            } else {
+                // First time failing, initiate pending_retry and schedule first retry in 10 minutes
+                $wpdb->insert(
+                    $table_errors,
+                    array(
+                        'resource_id' => $resource_id,
+                        'resource_name' => $resource_name,
+                        'error_type' => $error_type,
+                        'error_message' => $error_message,
+                        'stack_trace' => $stack_trace,
+                        'first_occurrence' => $now,
+                        'last_checked' => $now,
+                        'retry_count' => 1,
+                        'status' => 'pending_retry',
+                        'consecutive_success_count' => 0
+                    )
+                );
+
+                // Schedule first retry in 10 minutes using Action Scheduler
+                if (function_exists('as_schedule_single_action')) {
+                    as_schedule_single_action(
+                        time() + 600,
+                        'i8_retry_resource_monitoring_action',
+                        array('resource_id' => $resource_id),
+                        'i8_monitoring'
+                    );
+                }
             }
         } else {
-            if ($existing->status === 'active_error') {
-                // Keep it active, reset success count and update details
+            if ($existing->status === 'active_error' || $force_immediate_report) {
+                // Update details (and promote pending_retry to active_error on manual immediate test)
                 $wpdb->update(
                     $table_errors,
                     array(
+                        'status' => 'active_error',
                         'error_type' => $error_type,
                         'error_message' => $error_message,
                         'stack_trace' => $stack_trace,
@@ -173,9 +226,11 @@ function i8_process_resource_check($resource_id)
                     array('resource_id' => $resource_id)
                 );
             }
-            // If already in pending_retry status, we do not touch it here as the pending retry task chain is in progress.
+            // If already in pending_retry status in automated mode, leave the retry chain in progress.
         }
     }
+
+    return ($test_result === true) ? true : $test_result;
 }
 
 // Action Scheduler action hook for retries
@@ -295,46 +350,59 @@ function i8_test_resource($resource_id)
     // 1. Fetch feed
     $rss_feed = fetch_rss_feed($feed_url);
     if (!$rss_feed) {
+        global $i8_last_feed_error;
+        $detail = !empty($i8_last_feed_error) ? $i8_last_feed_error : 'خطای نامشخص در واکشی فید';
         return array(
             'error_type' => 'network_feed_error',
-            'error_message' => 'امکان واکشی یا پارس آدرس فید RSS وجود نداشت.',
-            'stack_trace' => $trace . "fetch_rss_feed() returned false for URL: " . $feed_url
+            'error_message' => 'امکان واکشی یا پارس آدرس فید RSS وجود نداشت: ' . $detail,
+            'stack_trace' => $trace . "fetch_rss_feed() failed for URL: " . $feed_url . "\nDetail: " . $detail
         );
     }
 
-    // 2. Read first item
-    if (!isset($rss_feed->channel->item)) {
+    // 2. Read first item (RSS <channel><item> or Atom <entry>)
+    $first_item = null;
+    if (isset($rss_feed->channel->item)) {
+        foreach ($rss_feed->channel->item as $item) {
+            $first_item = $item;
+            break;
+        }
+    } elseif (isset($rss_feed->entry)) {
+        foreach ($rss_feed->entry as $entry) {
+            $first_item = $entry;
+            break;
+        }
+    } else {
         return array(
             'error_type' => 'xml_structure_error',
             'error_message' => 'ساختار فید XML نامعتبر است یا بدون آیتم می‌باشد.',
-            'stack_trace' => $trace . "2. Channel items array not found in RSS structure."
+            'stack_trace' => $trace . "2. Channel items/entries not found in XML structure."
         );
-    }
-
-    $first_item = null;
-    foreach ($rss_feed->channel->item as $item) {
-        $first_item = $item;
-        break;
     }
 
     if (!$first_item) {
         return array(
             'error_type' => 'empty_feed_error',
             'error_message' => 'فید خبری فاقد هرگونه نوشته/خبر برای تست است.',
-            'stack_trace' => $trace . "2. Feed XML is empty."
+            'stack_trace' => $trace . "2. Feed XML has 0 items."
         );
     }
 
-    // Determine GUID/link
-    $guid = '';
-    if (isset($first_item->guid)) {
-        if ($resource->need_to_merge_guid_link == 1) {
-            $guid = $source_root_link . (string)$first_item->guid;
-        } else {
-            $guid = (string)$first_item->guid;
+    // Determine GUID/link using smart resolver if available
+    $guid_raw = isset($first_item->guid) ? (string) $first_item->guid : '';
+    $link_raw = '';
+    if (isset($first_item->link)) {
+        $link_raw = (string) $first_item->link;
+        if (empty($link_raw) && isset($first_item->link['href'])) {
+            $link_raw = (string) $first_item->link['href'];
         }
-    } elseif (isset($first_item->link)) {
-        $guid = (string)$first_item->link;
+    }
+
+    if (function_exists('i8_resolve_feed_item_url')) {
+        $guid = i8_resolve_feed_item_url($guid_raw, $link_raw, $source_root_link);
+    } elseif (!empty($guid_raw)) {
+        $guid = ($resource->need_to_merge_guid_link == 1) ? (rtrim($source_root_link, '/') . '/' . ltrim($guid_raw, '/')) : $guid_raw;
+    } else {
+        $guid = $link_raw;
     }
 
     if (empty($guid)) {
@@ -411,3 +479,68 @@ function i8_test_resource($resource_id)
     return true; // Validated successfully
 
 }
+
+/**
+ * AJAX: Test a single resource immediately from Monitoring UI (used for single, multi-select, and Test All).
+ */
+function i8_ajax_test_resource_handler()
+{
+    if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'i8_monitoring_ajax_nonce')) {
+        wp_send_json_error(array('message' => 'خطای امنیتی (Nonce نامعتبر است).'), 403);
+    }
+    if (!current_user_can('manage_options')) {
+        wp_send_json_error(array('message' => 'شما دسترسی لازم را ندارید.'), 403);
+    }
+
+    $resource_id = isset($_POST['resource_id']) ? intval($_POST['resource_id']) : 0;
+    if ($resource_id <= 0) {
+        wp_send_json_error(array('message' => 'شناسه منبع نامعتبر است.'), 400);
+    }
+
+    $result = i8_process_resource_check($resource_id, true);
+
+    if ($result === true) {
+        wp_send_json_success(array(
+            'resource_id' => $resource_id,
+            'status'      => 'ok',
+        ));
+    } else {
+        wp_send_json_success(array(
+            'resource_id'   => $resource_id,
+            'status'        => 'error',
+            'error_type'    => isset($result['error_type']) ? $result['error_type'] : 'unknown',
+            'error_message' => isset($result['error_message']) ? $result['error_message'] : 'خطای نامشخص',
+        ));
+    }
+}
+add_action('wp_ajax_i8_ajax_test_resource', 'i8_ajax_test_resource_handler');
+
+/**
+ * AJAX: Delete a single monitoring error record or clear all monitoring logs.
+ */
+function i8_ajax_delete_monitoring_error_handler()
+{
+    if (!isset($_POST['nonce']) || !wp_verify_nonce($_POST['nonce'], 'i8_monitoring_ajax_nonce')) {
+        wp_send_json_error(array('message' => 'خطای امنیتی (Nonce نامعتبر است).'), 403);
+    }
+    if (!current_user_can('manage_options')) {
+        wp_send_json_error(array('message' => 'شما دسترسی لازم را ندارید.'), 403);
+    }
+
+    global $wpdb;
+    $table_errors = $wpdb->prefix . 'i8_monitoring_errors';
+    $mode = isset($_POST['mode']) ? sanitize_text_field($_POST['mode']) : 'single';
+
+    if ($mode === 'all') {
+        $wpdb->query("TRUNCATE TABLE $table_errors");
+        wp_send_json_success(array('message' => 'تمام گزارش‌های مانیتورینگ با موفقیت پاک‌سازی شدند.'));
+    } else {
+        $resource_id = isset($_POST['resource_id']) ? intval($_POST['resource_id']) : 0;
+        if ($resource_id <= 0) {
+            wp_send_json_error(array('message' => 'شناسه منبع نامعتبر است.'), 400);
+        }
+        $wpdb->delete($table_errors, array('resource_id' => $resource_id));
+        wp_send_json_success(array('message' => 'گزارش خطا با موفقیت حذف شد.'));
+    }
+}
+add_action('wp_ajax_i8_delete_monitoring_error', 'i8_ajax_delete_monitoring_error_handler');

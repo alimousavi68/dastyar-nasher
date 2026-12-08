@@ -79,8 +79,12 @@ function display_monitoring_page()
     }
 
     
-    // Get all resource details for dropdown (optional if they want to check manually)
+    // Get all resource details for selection & stats
     $all_resources = get_resources_details() ?: array();
+    $active_resources = function_exists('i8_get_active_resources_details') ? (i8_get_active_resources_details() ?: array()) : $all_resources;
+    $disabled_ids = function_exists('i8_get_disabled_resource_ids') ? i8_get_disabled_resource_ids() : array();
+    $error_resource_ids = array_map(function($e) { return intval($e['resource_id']); }, $errors);
+    $monitoring_ajax_nonce = wp_create_nonce('i8_monitoring_ajax_nonce');
     
     ?>
     <link rel="stylesheet" href="<?php echo COP_PLUGIN_URL; ?>/assets/css/feed_list.css">
@@ -182,17 +186,22 @@ function display_monitoring_page()
                 </div>
             </div>
 
-            <div class="d-flex align-items-center gap-2">
-                <form action="<?php echo admin_url('admin-post.php'); ?>" method="post" class="m-0">
-                    <input type="hidden" name="action" value="i8_manual_trigger_all_monitoring">
-                    <?php wp_nonce_field('i8_manual_trigger_all_monitoring'); ?>
-                    <button type="submit" class="btn btn-mon-primary">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
-                            <path d="M5.52.359A.5.5 0 0 1 6 0h4a.5.5 0 0 1 .474.658L8.694 6H12.5a.5.5 0 0 1 .395.807l-7 9a.5.5 0 0 1-.873-.454L6.823 9.5H3.5a.5.5 0 0 1-.48-.641l2.5-8.5z"/>
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+                <?php if (!empty($errors)): ?>
+                    <button type="button" id="i8ClearAllMonitoringLogsBtn" class="btn" style="background:#fef2f2; color:#b91c1c; border:1px solid #fecaca; border-radius:12px; padding:10px 16px; font-size:13px; font-weight:600; display:inline-flex; align-items:center; gap:6px;">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24">
+                            <polyline points="3 6 5 6 21 6"></polyline>
+                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
                         </svg>
-                        اجرای مانیتورینگ بر روی تمام منابع
+                        پاک‌سازی همه گزارش‌ها
                     </button>
-                </form>
+                <?php endif; ?>
+                <button type="button" id="i8RunAllMonitoringBtn" class="btn btn-mon-primary">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
+                        <path d="M5.52.359A.5.5 0 0 1 6 0h4a.5.5 0 0 1 .474.658L8.694 6H12.5a.5.5 0 0 1 .395.807l-7 9a.5.5 0 0 1-.873-.454L6.823 9.5H3.5a.5.5 0 0 1-.48-.641l2.5-8.5z"/>
+                    </svg>
+                    اجرای مانیتورینگ بر روی تمام منابع فعال
+                </button>
             </div>
         </div>
 
@@ -209,7 +218,7 @@ function display_monitoring_page()
                     </div>
                     <div class="d-flex flex-column">
                         <span class="text-slate-500" style="font-size: 13px; font-weight: 500;">کل منابع فعال</span>
-                        <span class="text-slate-800 fw-bolder mt-1" style="font-size: 18px;"><?php echo i8_to_persian_num(count($all_resources)); ?> منبع</span>
+                        <span class="text-slate-800 fw-bolder mt-1" style="font-size: 18px;"><?php echo i8_to_persian_num(count($active_resources)); ?> از <?php echo i8_to_persian_num(count($all_resources)); ?> منبع</span>
                     </div>
                 </div>
             </div>
@@ -258,6 +267,67 @@ function display_monitoring_page()
                         <span class="text-slate-800 fw-bolder mt-1" style="font-size: 18px;"><?php echo i8_to_persian_num(count($all_resources) - count($active_errors)); ?> منبع</span>
                     </div>
                 </div>
+            </div>
+        </div>
+
+        <!-- Live Monitoring Progress Box -->
+        <div id="i8MonitoringProgressBox" class="stat-card-custom mb-4" style="display: none; border-color: #bfdbfe; background: #eff6ff;">
+            <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+                <span id="i8MonitoringProgressText" class="fw-bold text-slate-800" style="font-size: 13.5px;">در حال آماده‌سازی...</span>
+                <span id="i8MonitoringProgressCount" class="badge bg-primary" style="font-size: 12px;">۰ / ۰</span>
+            </div>
+            <div style="width: 100%; height: 10px; background: #dbeafe; border-radius: 999px; overflow: hidden;">
+                <div id="i8MonitoringProgressBar" style="width: 0%; height: 100%; background: #2563eb; transition: width 0.25s ease;"></div>
+            </div>
+            <div id="i8MonitoringLiveLog" class="mt-2 text-slate-600" style="font-size: 12px;"></div>
+        </div>
+
+        <!-- Selective Resource Testing Panel -->
+        <div class="stat-card-custom mb-4">
+            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+                <div>
+                    <h3 class="m-0 fw-bolder text-slate-800" style="font-size: 15px;">تست تکی یا چندتایی منابع</h3>
+                    <div class="text-slate-500" style="font-size: 12px; margin-top: 2px;">یک یا چند منبع را انتخاب کنید تا بلافاصله فید RSS، وضعیت HTTP و سلکتورهای آن‌ها بررسی شود.</div>
+                </div>
+                <div class="d-flex align-items-center gap-2 flex-wrap">
+                    <button type="button" id="i8SelectAllMonResBtn" class="btn btn-sm" style="background:#f1f5f9; border:1px solid #cbd5e1; color:#334155; font-size:12px; font-weight:600; border-radius:8px;">انتخاب همه</button>
+                    <button type="button" id="i8DeselectAllMonResBtn" class="btn btn-sm" style="background:#f1f5f9; border:1px solid #cbd5e1; color:#334155; font-size:12px; font-weight:600; border-radius:8px;">لغو انتخاب</button>
+                    <button type="button" id="i8RunSelectedMonitoringBtn" class="btn btn-mon-primary" style="padding: 7px 14px !important; font-size: 12.5px !important;">
+                        تست منابع انتخاب‌شده (<span id="i8SelectedResCount">۰</span>)
+                    </button>
+                </div>
+            </div>
+
+            <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+                <input type="text" id="i8MonSearchInput" placeholder="جستجوی منبع..." style="min-width: 220px; max-width: 300px; padding: 6px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; background: #f8fafc;">
+                <select id="i8MonStatusFilter" style="padding: 6px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; background: #f8fafc;">
+                    <option value="all">همه منابع</option>
+                    <option value="active">فقط منابع فعال</option>
+                    <option value="error">فقط منابع دارای خطا</option>
+                </select>
+            </div>
+
+            <div id="i8MonResourcesList" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; max-height: 220px; overflow-y: auto; padding: 4px;">
+                <?php foreach ($all_resources as $res):
+                    $rid = intval($res->resource_id);
+                    $is_disabled_res = in_array($rid, $disabled_ids, true);
+                    $has_err_res = in_array($rid, $error_resource_ids, true);
+                    $rtitle = !empty($res->resource_title) ? $res->resource_title : ('منبع #' . $rid);
+                ?>
+                    <label class="i8-mon-res-item d-flex align-items-center gap-2 p-2 rounded border"
+                           data-title="<?php echo esc_attr(mb_strtolower($rtitle)); ?>"
+                           data-active="<?php echo $is_disabled_res ? '0' : '1'; ?>"
+                           data-error="<?php echo $has_err_res ? '1' : '0'; ?>"
+                           style="cursor: pointer; background: <?php echo $has_err_res ? '#fef2f2' : ($is_disabled_res ? '#f8fafc' : '#ffffff'); ?>; border-color: <?php echo $has_err_res ? '#fecaca' : '#e2e8f0'; ?>; font-size: 12.5px; margin: 0;">
+                        <input type="checkbox" class="i8-mon-res-checkbox" value="<?php echo esc_attr($rid); ?>" data-name="<?php echo esc_attr($rtitle); ?>" style="margin: 0;">
+                        <span class="text-truncate flex-grow-1 fw-semibold text-slate-700" title="<?php echo esc_attr($rtitle); ?>"><?php echo esc_html($rtitle); ?></span>
+                        <?php if ($is_disabled_res): ?>
+                            <span style="font-size:10px; background:#e2e8f0; color:#475569; padding:1px 6px; border-radius:999px;">غیرفعال</span>
+                        <?php elseif ($has_err_res): ?>
+                            <span style="font-size:10px; background:#fee2e2; color:#dc2626; padding:1px 6px; border-radius:999px;">خطا</span>
+                        <?php endif; ?>
+                    </label>
+                <?php endforeach; ?>
             </div>
         </div>
 
@@ -334,6 +404,10 @@ function display_monitoring_page()
                                         </svg>
                                         بررسی مجدد
                                     </a>
+
+                                    <button type="button" class="btn i8-delete-monitoring-err-btn d-flex align-items-center gap-1" data-resource-id="<?php echo esc_attr($err['resource_id']); ?>" style="border-radius: 10px; font-size: 12px; font-weight: bold; background-color: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; padding: 8px 12px;">
+                                        حذف
+                                    </button>
                                 </div>
                             </div>
 
@@ -404,7 +478,7 @@ function display_monitoring_page()
                                     </div>
                                 </div>
                             </div>
-                            <div>
+                            <div class="d-flex align-items-center gap-2">
                                 <a href="<?php echo wp_nonce_url(admin_url('admin-post.php?action=i8_manual_check_resource&resource_id=' . $err['resource_id']), 'i8_manual_check_resource'); ?>" class="btn d-flex align-items-center gap-2" style="border-radius: 10px; font-size: 12px; font-weight: bold; background-color: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; padding: 8px 14px; transition: all 0.2s ease;">
                                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                         <path d="M23 4v6h-6"></path>
@@ -412,6 +486,9 @@ function display_monitoring_page()
                                     </svg>
                                     بررسی آنی
                                 </a>
+                                <button type="button" class="btn i8-delete-monitoring-err-btn d-flex align-items-center gap-1" data-resource-id="<?php echo esc_attr($err['resource_id']); ?>" style="border-radius: 10px; font-size: 12px; font-weight: bold; background-color: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; padding: 8px 12px;">
+                                    حذف
+                                </button>
                             </div>
                         </div>
                     <?php endforeach; ?>
@@ -422,10 +499,181 @@ function display_monitoring_page()
 
     <script>
         jQuery(document).ready(function ($) {
+            var i8MonNonce = '<?php echo esc_js($monitoring_ajax_nonce); ?>';
+            var i8ActiveResourceList = <?php echo json_encode(array_map(function($r) {
+                return array(
+                    'id' => intval($r->resource_id),
+                    'name' => !empty($r->resource_title) ? $r->resource_title : ('منبع #' . intval($r->resource_id)),
+                );
+            }, $active_resources), JSON_UNESCAPED_UNICODE); ?>;
+            var i8IsRunningTest = false;
+
+            function i8ToPersian(n) {
+                var digits = ['۰','۱','۲','۳','۴','۵','۶','۷','۸','۹'];
+                return String(n).replace(/\d/g, function(d) { return digits[d]; });
+            }
+
             $('.toggle-trace-btn').on('click', function(e) {
                 e.preventDefault();
                 var targetId = $(this).data('target');
                 $('#' + targetId).slideToggle(200);
+            });
+
+            function updateSelectedCount() {
+                var count = $('.i8-mon-res-checkbox:checked').length;
+                $('#i8SelectedResCount').text(i8ToPersian(count));
+            }
+            $(document).on('change', '.i8-mon-res-checkbox', updateSelectedCount);
+
+            function filterMonResources() {
+                var q = ($('#i8MonSearchInput').val() || '').trim().toLowerCase();
+                var st = $('#i8MonStatusFilter').val();
+
+                $('.i8-mon-res-item').each(function() {
+                    var $el = $(this);
+                    var title = ($el.attr('data-title') || '').toLowerCase();
+                    var isActive = $el.attr('data-active') === '1';
+                    var hasErr = $el.attr('data-error') === '1';
+
+                    var matchQ = !q || title.indexOf(q) !== -1;
+                    var matchSt = (st === 'all') || (st === 'active' && isActive) || (st === 'error' && hasErr);
+                    $el.toggle(matchQ && matchSt);
+                });
+            }
+            $('#i8MonSearchInput').on('input', filterMonResources);
+            $('#i8MonStatusFilter').on('change', filterMonResources);
+
+            $('#i8SelectAllMonResBtn').on('click', function() {
+                $('.i8-mon-res-item:visible .i8-mon-res-checkbox').prop('checked', true);
+                updateSelectedCount();
+            });
+            $('#i8DeselectAllMonResBtn').on('click', function() {
+                $('.i8-mon-res-item:visible .i8-mon-res-checkbox').prop('checked', false);
+                updateSelectedCount();
+            });
+
+            function runMonitoringQueue(items) {
+                if (i8IsRunningTest) return;
+                if (!items || items.length === 0) {
+                    alert('هیچ منبعی برای تست انتخاب نشده است.');
+                    return;
+                }
+
+                i8IsRunningTest = true;
+                $('#i8RunAllMonitoringBtn, #i8RunSelectedMonitoringBtn').prop('disabled', true);
+                $('#i8MonitoringProgressBox').slideDown(200);
+                $('#i8MonitoringLiveLog').html('');
+
+                var total = items.length;
+                var idx = 0;
+                var okCount = 0;
+                var errCount = 0;
+
+                function next() {
+                    if (idx >= total) {
+                        $('#i8MonitoringProgressBar').css('width', '100%');
+                        $('#i8MonitoringProgressText').text('تست کامل شد! (' + i8ToPersian(okCount) + ' سالم، ' + i8ToPersian(errCount) + ' خطا) — در حال بارگذاری نتایج...');
+                        setTimeout(function() {
+                            window.location.href = '<?php echo esc_url(admin_url('admin.php?page=publisher-copilot-monitoring&status=checked')); ?>';
+                        }, 900);
+                        return;
+                    }
+
+                    var item = items[idx];
+                    var pct = Math.round((idx / total) * 100);
+                    $('#i8MonitoringProgressBar').css('width', pct + '%');
+                    $('#i8MonitoringProgressCount').text(i8ToPersian(idx + 1) + ' / ' + i8ToPersian(total));
+                    $('#i8MonitoringProgressText').text('در حال بررسی: ' + item.name + ' ...');
+
+                    $.post(ajaxurl, {
+                        action: 'i8_ajax_test_resource',
+                        nonce: i8MonNonce,
+                        resource_id: item.id
+                    }).done(function(res) {
+                        if (res && res.success && res.data) {
+                            if (res.data.status === 'ok') {
+                                okCount++;
+                                $('#i8MonitoringLiveLog').prepend('<div style="color:#15803d;">✔ ' + $('<div>').text(item.name).html() + ' — سالم</div>');
+                            } else {
+                                errCount++;
+                                $('#i8MonitoringLiveLog').prepend('<div style="color:#b91c1c;">✖ ' + $('<div>').text(item.name).html() + ' — ' + $('<div>').text(res.data.error_message || 'خطا').html() + '</div>');
+                            }
+                        } else {
+                            errCount++;
+                            $('#i8MonitoringLiveLog').prepend('<div style="color:#b91c1c;">✖ ' + $('<div>').text(item.name).html() + ' — خطا در پاسخ سرور</div>');
+                        }
+                    }).fail(function() {
+                        errCount++;
+                        $('#i8MonitoringLiveLog').prepend('<div style="color:#b91c1c;">✖ ' + $('<div>').text(item.name).html() + ' — خطای ارتباط AJAX</div>');
+                    }).always(function() {
+                        idx++;
+                        next();
+                    });
+                }
+
+                next();
+            }
+
+            $('#i8RunAllMonitoringBtn').on('click', function() {
+                runMonitoringQueue(i8ActiveResourceList);
+            });
+
+            $('#i8RunSelectedMonitoringBtn').on('click', function() {
+                var selected = [];
+                $('.i8-mon-res-checkbox:checked').each(function() {
+                    selected.push({
+                        id: parseInt($(this).val(), 10),
+                        name: $(this).data('name')
+                    });
+                });
+                runMonitoringQueue(selected);
+            });
+
+            $(document).on('click', '.i8-delete-monitoring-err-btn', function() {
+                var $btn = $(this);
+                var resourceId = $btn.data('resource-id');
+                $btn.prop('disabled', true);
+
+                $.post(ajaxurl, {
+                    action: 'i8_delete_monitoring_error',
+                    nonce: i8MonNonce,
+                    mode: 'single',
+                    resource_id: resourceId
+                }).done(function(res) {
+                    if (res && res.success) {
+                        $btn.closest('.table-item').fadeOut(200, function() { $(this).remove(); });
+                    } else {
+                        alert('خطا در حذف گزارش.');
+                        $btn.prop('disabled', false);
+                    }
+                }).fail(function() {
+                    alert('خطا در ارتباط با سرور.');
+                    $btn.prop('disabled', false);
+                });
+            });
+
+            $('#i8ClearAllMonitoringLogsBtn').on('click', function() {
+                if (!confirm('آیا از پاک‌سازی تمام گزارش‌های خطای مانیتورینگ مطمئن هستید؟')) {
+                    return;
+                }
+                var $btn = $(this);
+                $btn.prop('disabled', true);
+
+                $.post(ajaxurl, {
+                    action: 'i8_delete_monitoring_error',
+                    nonce: i8MonNonce,
+                    mode: 'all'
+                }).done(function(res) {
+                    if (res && res.success) {
+                        window.location.reload();
+                    } else {
+                        alert('خطا در پاک‌سازی گزارش‌ها.');
+                        $btn.prop('disabled', false);
+                    }
+                }).fail(function() {
+                    alert('خطا در ارتباط با سرور.');
+                    $btn.prop('disabled', false);
+                });
             });
         });
     </script>
