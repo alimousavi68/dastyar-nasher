@@ -386,13 +386,17 @@ function i8_ensure_daily_license_check_scheduled()
         wp_schedule_event(time(), 'daily', 'i8_daily_license_check_event');
     }
 
-    if (function_exists('as_next_scheduled_action') && function_exists('as_schedule_recurring_action')) {
-        if (!as_next_scheduled_action('i8_daily_license_check_event', array(), 'i8_cronjobs')) {
-            as_schedule_recurring_action(time(), DAY_IN_SECONDS, 'i8_daily_license_check_event', array(), 'i8_cronjobs');
+    if (function_exists('as_next_scheduled_action') && function_exists('as_schedule_recurring_action') && class_exists('ActionScheduler_Store')) {
+        try {
+            if (!as_next_scheduled_action('i8_daily_license_check_event', array(), 'i8_cronjobs')) {
+                as_schedule_recurring_action(time(), DAY_IN_SECONDS, 'i8_daily_license_check_event', array(), 'i8_cronjobs');
+            }
+        } catch (Throwable $e) {
+            error_log('i8: ActionScheduler license schedule error: ' . $e->getMessage());
         }
     }
 }
-add_action('init', 'i8_ensure_daily_license_check_scheduled');
+add_action('admin_init', 'i8_ensure_daily_license_check_scheduled');
 
 // why this function is name wp_scheduled_delete_comments ? because this fuction hidden for other developers
 function wp_scheduled_delete_comments()

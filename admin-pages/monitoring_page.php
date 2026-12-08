@@ -315,7 +315,7 @@ function display_monitoring_page()
                     $rtitle = !empty($res->resource_title) ? $res->resource_title : ('منبع #' . $rid);
                 ?>
                     <label class="i8-mon-res-item d-flex align-items-center gap-2 p-2 rounded border"
-                           data-title="<?php echo esc_attr(mb_strtolower($rtitle)); ?>"
+                           data-title="<?php echo esc_attr(function_exists('mb_strtolower') ? mb_strtolower($rtitle) : strtolower($rtitle)); ?>"
                            data-active="<?php echo $is_disabled_res ? '0' : '1'; ?>"
                            data-error="<?php echo $has_err_res ? '1' : '0'; ?>"
                            style="cursor: pointer; background: <?php echo $has_err_res ? '#fef2f2' : ($is_disabled_res ? '#f8fafc' : '#ffffff'); ?>; border-color: <?php echo $has_err_res ? '#fecaca' : '#e2e8f0'; ?>; font-size: 12.5px; margin: 0;">

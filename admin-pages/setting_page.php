@@ -905,7 +905,7 @@ function publisher_copoilot_setting_page_callback() {
                         <div class="i8-resource-card <?php echo $is_enabled ? '' : 'is-disabled'; ?>"
                              data-resource-id="<?php echo esc_attr($res_id); ?>"
                              data-status="<?php echo $is_enabled ? 'active' : 'disabled'; ?>"
-                             data-search="<?php echo esc_attr(mb_strtolower($res_title . ' ' . $res_domain)); ?>">
+                             data-search="<?php echo esc_attr(function_exists('mb_strtolower') ? mb_strtolower($res_title . ' ' . $res_domain) : strtolower($res_title . ' ' . $res_domain)); ?>">
                             <div class="i8-resource-info">
                                 <div class="i8-resource-title" title="<?php echo esc_attr($res_title); ?>">
                                     <?php echo esc_html($res_title); ?>
