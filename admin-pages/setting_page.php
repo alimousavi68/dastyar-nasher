@@ -832,6 +832,14 @@ function publisher_copoilot_setting_page_callback() {
                         <label class="i8-label">آدرس‌های سرور واسط / Relay (اختیاری - چند خطی)</label>
                         <textarea name="i8_fetch_relay_url" rows="3" placeholder="https://iran-server1.com/fetch-relay.php?token=KEY&amp;url=&#10;https://iran-server2.com/fetch-relay.php?token=KEY&amp;url=" class="i8-input" style="direction: ltr; text-align: left; font-weight: 500; font-size: 12px; line-height: 1.5;"><?php echo esc_textarea($i8_fetch_relay_url); ?></textarea>
                         <span class="i8-description">در هر خط یک آدرس وارد کنید. در صورت خطای اولی، به‌صورت خودکار سراغ بعدی می‌رود (پشتیبانی از <code>?url=</code> یا <code>{url}</code>).</span>
+                        <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+                            <button type="button" id="i8DownloadRelayPhpBtn" class="btn btn-sm" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; border-radius:8px; font-size:11.5px; font-weight:600; padding:4px 10px;">
+                                دانلود فایل fetch-relay.php
+                            </button>
+                            <button type="button" onclick="document.getElementById('i8RelayGuideModal').style.display='flex'" class="btn btn-sm" style="background:#f8fafc; color:#475569; border:1px solid #cbd5e1; border-radius:8px; font-size:11.5px; font-weight:600; padding:4px 10px;">
+                                راهنمای نصب و کد
+                            </button>
+                        </div>
                     </div>
                 </div>
                 <div class="mt-3">
@@ -927,6 +935,32 @@ function publisher_copoilot_setting_page_callback() {
         </div>
 
         <div id="i8ResourceToast" class="i8-toast"></div>
+
+        <!-- Modal for Relay Setup Guide & Code -->
+        <div id="i8RelayGuideModal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(15,23,42,0.6); z-index:99999; align-items:center; justify-content:center; direction:rtl; backdrop-filter:blur(4px);">
+            <div style="background:#ffffff; width:92%; max-width:680px; border-radius:16px; box-shadow:0 20px 25px -5px rgba(0,0,0,0.1); overflow:hidden; display:flex; flex-direction:column; max-height:85vh; border:1px solid #e2e8f0;">
+                <div style="padding:16px 24px; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center; background:#f8fafc;">
+                    <h3 style="margin:0; font-size:15.5px; font-weight:700; color:#1e293b;">راهنمای راه‌اندازی سرور واسط (Relay) روی هاست ایران</h3>
+                    <button type="button" onclick="document.getElementById('i8RelayGuideModal').style.display='none'" style="background:#f1f5f9; border:none; width:32px; height:32px; border-radius:50%; cursor:pointer; color:#64748b; font-weight:bold;">✕</button>
+                </div>
+                <div style="padding:20px 24px; overflow-y:auto; font-size:13px; color:#334155; line-height:1.8;">
+                    <ol style="padding-right:18px; margin-bottom:16px;">
+                        <li>فایل <code>fetch-relay.php</code> را دانلود کنید (یا کد زیر را در فایلی با همین نام ذخیره کنید).</li>
+                        <li>مقدار <code>$SECRET</code> داخل فایل را به یک کلید امنیتی دلخواه تغییر دهید.</li>
+                        <li>فایل را روی یک هاست یا سرور داخل ایران (مثلاً در روت سایت) آپلود کنید.</li>
+                        <li>آدرس نهایی را به شکل زیر در کادر <strong>آدرس‌های سرور واسط</strong> وارد کنید:<br>
+                            <code dir="ltr" style="display:inline-block; background:#f1f5f9; padding:4px 8px; border-radius:6px; margin-top:4px;">https://iran-host.ir/fetch-relay.php?token=YOUR_SECRET&amp;url=</code>
+                        </li>
+                        <li>برای افزونگی (Failover)، می‌توانید در هر خط یک آدرس سرور ایران دیگر قرار دهید.</li>
+                    </ol>
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <strong style="font-size:12.5px;">کد فایل <code>fetch-relay.php</code>:</strong>
+                        <button type="button" id="i8CopyRelayCodeBtn" class="btn btn-sm" style="background:#4f46e5; color:#fff; border:none; border-radius:6px; font-size:11.5px; padding:4px 10px;">کپی کد</button>
+                    </div>
+                    <pre id="i8RelayCodePreview" dir="ltr" style="background:#0f172a; color:#e2e8f0; padding:14px; border-radius:10px; font-size:11.5px; overflow-x:auto; text-align:left; margin:0;"></pre>
+                </div>
+            </div>
+        </div>
 
         <!-- Modal for Resource Selectors -->
         <div id="i8ResourceModal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(15,23,42,0.6); z-index:99999; align-items:center; justify-content:center; direction:rtl; backdrop-filter:blur(4px);">
@@ -1196,6 +1230,67 @@ function publisher_copoilot_setting_page_callback() {
 
             $('#i8EnableAllResourcesBtn').on('click', function() { i8BulkToggleResources('enable_all'); });
             $('#i8DisableAllResourcesBtn').on('click', function() { i8BulkToggleResources('disable_all'); });
+
+            // Relay PHP download & guide modal
+            var i8RelayPhpTemplate = [
+                '<?php',
+                '// کلید امنیتی دلخواه خودتان (حتماً تغییر دهید)',
+                '$SECRET = \'CHANGE_THIS_SECRET_TOKEN\';',
+                '',
+                'if (!isset($_GET[\'token\']) || $_GET[\'token\'] !== $SECRET) {',
+                '    http_response_code(403);',
+                '    exit(\'Forbidden\');',
+                '}',
+                '',
+                '$url = isset($_GET[\'url\']) ? trim($_GET[\'url\']) : \'\';',
+                'if (!preg_match(\'#^https?://#i\', $url)) {',
+                '    http_response_code(400);',
+                '    exit(\'Invalid URL\');',
+                '}',
+                '',
+                '$ch = curl_init($url);',
+                'curl_setopt_array($ch, array(',
+                '    CURLOPT_RETURNTRANSFER => true,',
+                '    CURLOPT_FOLLOWLOCATION => true,',
+                '    CURLOPT_MAXREDIRS      => 5,',
+                '    CURLOPT_CONNECTTIMEOUT => 15,',
+                '    CURLOPT_TIMEOUT        => 25,',
+                '    CURLOPT_IPRESOLVE      => CURL_IPRESOLVE_V4,',
+                '    CURLOPT_HTTP_VERSION   => CURL_HTTP_VERSION_1_1,',
+                '    CURLOPT_ENCODING       => \'\',',
+                '    CURLOPT_SSL_VERIFYPEER => false,',
+                '    CURLOPT_SSL_VERIFYHOST => false,',
+                '    CURLOPT_USERAGENT      => \'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36\',',
+                '));',
+                '$body = curl_exec($ch);',
+                '$code = curl_getinfo($ch, CURLINFO_HTTP_CODE);',
+                'curl_close($ch);',
+                '',
+                'http_response_code($code ?: 502);',
+                'echo $body;'
+            ].join("\n");
+
+            $('#i8RelayCodePreview').text(i8RelayPhpTemplate);
+
+            $('#i8DownloadRelayPhpBtn').on('click', function() {
+                var blob = new Blob([i8RelayPhpTemplate], { type: 'application/x-php;charset=utf-8' });
+                var url = URL.createObjectURL(blob);
+                var a = document.createElement('a');
+                a.href = url;
+                a.download = 'fetch-relay.php';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+            });
+
+            $('#i8CopyRelayCodeBtn').on('click', function() {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(i8RelayPhpTemplate).then(function() {
+                        i8ShowResourceToast('کد fetch-relay.php کپی شد.', false);
+                    });
+                }
+            });
         });
     </script>
 <?php
