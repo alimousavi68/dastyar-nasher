@@ -1,17 +1,60 @@
 <?php 
 /**
- * Direct cURL fallback for fetching RSS feeds (forces IPv4, HTTP/1.1, compression, browser headers).
+ * Apply configured proxy settings (HTTP/SOCKS5) to a cURL handle if applicable.
  */
-function i8_fetch_feed_with_curl($url, &$error_out = '')
+function i8_apply_curl_proxy($ch, $force_proxy = false)
+{
+    $proxy_url  = trim((string) get_option('i8_fetch_proxy_url', ''));
+    $proxy_mode = get_option('i8_fetch_proxy_mode', 'fallback');
+
+    if (empty($proxy_url)) {
+        return false;
+    }
+
+    if (!$force_proxy && $proxy_mode !== 'always') {
+        return false;
+    }
+
+    $parts = parse_url($proxy_url);
+    if (!$parts || empty($parts['host'])) {
+        return false;
+    }
+
+    $scheme = isset($parts['scheme']) ? strtolower($parts['scheme']) : 'http';
+    $host   = $parts['host'];
+    $port   = isset($parts['port']) ? intval($parts['port']) : 0;
+
+    curl_setopt($ch, CURLOPT_PROXY, $host . ($port ? ':' . $port : ''));
+
+    if ($scheme === 'socks5' || $scheme === 'socks5h') {
+        curl_setopt($ch, CURLOPT_PROXYTYPE, ($scheme === 'socks5h' && defined('CURLPROXY_SOCKS5_HOSTNAME')) ? CURLPROXY_SOCKS5_HOSTNAME : CURLPROXY_SOCKS5);
+    } elseif ($scheme === 'socks4') {
+        curl_setopt($ch, CURLOPT_PROXYTYPE, CURLPROXY_SOCKS4);
+    } else {
+        curl_setopt($ch, CURLOPT_PROXYTYPE, CURLPROXY_HTTP);
+    }
+
+    if (!empty($parts['user'])) {
+        $auth = $parts['user'] . (isset($parts['pass']) ? ':' . $parts['pass'] : '');
+        curl_setopt($ch, CURLOPT_PROXYUSERPWD, $auth);
+    }
+
+    return true;
+}
+
+/**
+ * Execute a single cURL GET request with optional proxy or HTTP/1.1 tweaks.
+ */
+function i8_exec_curl_get($url, $use_proxy = false, &$errno_out = 0, &$error_out = '', &$http_code_out = 0)
 {
     if (!function_exists('curl_init')) {
         $error_out = 'اکستنشن cURL در سرور فعال نیست.';
         return false;
     }
 
-    $parsed = parse_url($url);
-    $host   = isset($parsed['host']) ? $parsed['host'] : '';
-    $scheme = isset($parsed['scheme']) ? $parsed['scheme'] : 'https';
+    $parsed  = parse_url($url);
+    $host    = isset($parsed['host']) ? $parsed['host'] : '';
+    $scheme  = isset($parsed['scheme']) ? $parsed['scheme'] : 'https';
     $referer = $host ? ($scheme . '://' . $host . '/') : '';
 
     $headers = array(
@@ -29,8 +72,8 @@ function i8_fetch_feed_with_curl($url, &$error_out = '')
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
     curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
     curl_setopt($ch, CURLOPT_MAXREDIRS, 5);
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 15);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 12);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 25);
     curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
     curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
     curl_setopt($ch, CURLOPT_ENCODING, '');
@@ -39,26 +82,135 @@ function i8_fetch_feed_with_curl($url, &$error_out = '')
     curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36');
     curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
 
-    $body = curl_exec($ch);
-    $curl_errno = curl_errno($ch);
-    $curl_error = curl_error($ch);
-    $http_code  = intval(curl_getinfo($ch, CURLINFO_HTTP_CODE));
-    curl_close($ch);
-
-    if ($body === false || $curl_errno !== 0) {
-        $error_out = 'cURL error ' . $curl_errno . ': ' . $curl_error;
-        if ($curl_errno === 28) {
-            $error_out .= ' (احتمال مسدود بودن آی‌پی سرور شما در فایروال سایت مقصد یا کندی شدید پاسخ‌گویی)';
-        }
-        return false;
+    if ($use_proxy) {
+        i8_apply_curl_proxy($ch, true);
     }
 
-    if ($http_code !== 200) {
-        $error_out = 'کد وضعیت HTTP (cURL): ' . $http_code;
+    $body          = curl_exec($ch);
+    $errno_out     = curl_errno($ch);
+    $error_out     = curl_error($ch);
+    $http_code_out = intval(curl_getinfo($ch, CURLINFO_HTTP_CODE));
+    curl_close($ch);
+
+    if ($body === false || $errno_out !== 0 || $http_code_out !== 200) {
         return false;
     }
 
     return $body;
+}
+
+/**
+ * Parse configured Relay URLs (one per line or comma-separated) into a clean list.
+ */
+function i8_get_fetch_relay_urls()
+{
+    $raw = (string) get_option('i8_fetch_relay_url', '');
+    if (trim($raw) === '') {
+        return array();
+    }
+
+    $lines = preg_split('/[\r\n,]+/', $raw);
+    $relays = array();
+    foreach ($lines as $line) {
+        $line = trim($line);
+        if (!empty($line) && preg_match('#^https?://#i', $line)) {
+            $relays[] = $line;
+        }
+    }
+    return array_values(array_unique($relays));
+}
+
+/**
+ * Try fetching a target URL sequentially through configured Relay URLs (failover).
+ */
+function i8_fetch_via_relays($target_url, &$http_code_out = 0)
+{
+    $relays = i8_get_fetch_relay_urls();
+    if (empty($relays)) {
+        return false;
+    }
+
+    foreach ($relays as $relay_url) {
+        if (strpos($relay_url, '{url}') !== false) {
+            $final_relay = str_replace('{url}', rawurlencode($target_url), $relay_url);
+        } elseif (preg_match('/[?&]url=$/i', $relay_url)) {
+            $final_relay = $relay_url . rawurlencode($target_url);
+        } else {
+            $final_relay = $relay_url . (strpos($relay_url, '?') !== false ? '&url=' : '?url=') . rawurlencode($target_url);
+        }
+
+        $e = 0;
+        $err = '';
+        $code = 0;
+        $body = i8_exec_curl_get($final_relay, false, $e, $err, $code);
+        if ($body !== false && !empty($body)) {
+            $http_code_out = $code;
+            return $body;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Smart multi-stage cURL fetcher:
+ * 1. Direct IPv4 (or always-proxy if configured)
+ * 2. Fallback to HTTP (port 80) if HTTPS timed out
+ * 3. Fallback to configured Proxy (HTTP/SOCKS5)
+ * 4. Failover through configured Relay URLs
+ */
+function i8_fetch_feed_with_curl($url, &$error_out = '')
+{
+    $proxy_url  = trim((string) get_option('i8_fetch_proxy_url', ''));
+    $proxy_mode = get_option('i8_fetch_proxy_mode', 'fallback');
+
+    $errno = 0;
+    $err   = '';
+    $code  = 0;
+
+    // Stage 1: Direct (or Proxy immediately if mode === 'always')
+    $use_proxy_first = (!empty($proxy_url) && $proxy_mode === 'always');
+    $body = i8_exec_curl_get($url, $use_proxy_first, $errno, $err, $code);
+    if ($body !== false && !empty($body)) {
+        return $body;
+    }
+
+    // Stage 2: If HTTPS timed out (errno 28), try plain HTTP (port 80)
+    if ($errno === 28 && stripos($url, 'https://') === 0) {
+        $http_url = 'http://' . substr($url, 8);
+        $e2 = 0; $err2 = ''; $c2 = 0;
+        $body_http = i8_exec_curl_get($http_url, $use_proxy_first, $e2, $err2, $c2);
+        if ($body_http !== false && !empty($body_http)) {
+            return $body_http;
+        }
+    }
+
+    // Stage 3: Fallback to Proxy if configured and not already used
+    if (!$use_proxy_first && !empty($proxy_url)) {
+        $e3 = 0; $err3 = ''; $c3 = 0;
+        $body_proxy = i8_exec_curl_get($url, true, $e3, $err3, $c3);
+        if ($body_proxy !== false && !empty($body_proxy)) {
+            return $body_proxy;
+        }
+    }
+
+    // Stage 4: Failover through configured Relay URLs
+    $relay_code = 0;
+    $body_relay = i8_fetch_via_relays($url, $relay_code);
+    if ($body_relay !== false && !empty($body_relay)) {
+        return $body_relay;
+    }
+
+    if ($errno !== 0) {
+        $error_out = 'cURL error ' . $errno . ': ' . $err;
+        if ($errno === 28) {
+            $error_out .= ' (آی‌پی سرور در فایروال سایت مقصد مسدود است — برای دور زدن این محدودیت می‌توانید در تنظیمات افزونه یک پروکسی ایرانی یا آدرس Relay تنظیم کنید)';
+        }
+    } else {
+        $error_out = 'کد وضعیت HTTP (cURL): ' . $code;
+    }
+
+    return false;
 }
 
 // Function to fetch the RSS feed
@@ -79,31 +231,38 @@ function fetch_rss_feed($url)
         }, trim($url));
     }
 
-    $args = array(
-        'timeout'     => 25,
-        'sslverify'   => false,
-        'httpversion' => '1.1',
-        'user-agent'  => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'headers'     => array(
-            'Accept'          => 'application/rss+xml, application/xml, text/xml, text/html, */*;q=0.8',
-            'Accept-Language' => 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7',
-        ),
-    );
+    $proxy_url  = trim((string) get_option('i8_fetch_proxy_url', ''));
+    $proxy_mode = get_option('i8_fetch_proxy_mode', 'fallback');
+    $skip_wp_remote = (!empty($proxy_url) && $proxy_mode === 'always');
 
-    $response = wp_remote_get($encoded_url, $args);
     $body = '';
     $wp_err_msg = '';
 
-    if (is_wp_error($response)) {
-        $wp_err_msg = $response->get_error_message();
-        error_log('i8 fetch_rss_feed wp_remote_get error: ' . $wp_err_msg . ' for URL: ' . $url);
-    } else {
-        $response_code = wp_remote_retrieve_response_code($response);
-        if ($response_code === 200) {
-            $body = wp_remote_retrieve_body($response);
+    if (!$skip_wp_remote) {
+        $args = array(
+            'timeout'     => 25,
+            'sslverify'   => false,
+            'httpversion' => '1.1',
+            'user-agent'  => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            'headers'     => array(
+                'Accept'          => 'application/rss+xml, application/xml, text/xml, text/html, */*;q=0.8',
+                'Accept-Language' => 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7',
+            ),
+        );
+
+        $response = wp_remote_get($encoded_url, $args);
+
+        if (is_wp_error($response)) {
+            $wp_err_msg = $response->get_error_message();
+            error_log('i8 fetch_rss_feed wp_remote_get error: ' . $wp_err_msg . ' for URL: ' . $url);
         } else {
-            $wp_err_msg = 'کد وضعیت HTTP: ' . $response_code;
-            error_log('i8 fetch_rss_feed HTTP error code: ' . $response_code . ' for URL: ' . $url);
+            $response_code = wp_remote_retrieve_response_code($response);
+            if ($response_code === 200) {
+                $body = wp_remote_retrieve_body($response);
+            } else {
+                $wp_err_msg = 'کد وضعیت HTTP: ' . $response_code;
+                error_log('i8 fetch_rss_feed HTTP error code: ' . $response_code . ' for URL: ' . $url);
+            }
         }
     }
 

@@ -52,6 +52,43 @@ function publisher_copoilot_setting_page_callback() {
         $updated = true;
     }
 
+    // ۳. پردازش تنظیمات پروکسی و سرور واسط (Relay)
+    $proxy_updated = false;
+    if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['i8_proxy_settings_nonce'])) {
+        if (!wp_verify_nonce($_POST['i8_proxy_settings_nonce'], 'i8_proxy_settings_action')) {
+            wp_die('عدم دسترسی به دلیل مشکلات امنیتی.');
+        }
+
+        $proxy_url  = isset($_POST['i8_fetch_proxy_url']) ? sanitize_text_field(trim($_POST['i8_fetch_proxy_url'])) : '';
+        $proxy_mode = (isset($_POST['i8_fetch_proxy_mode']) && $_POST['i8_fetch_proxy_mode'] === 'always') ? 'always' : 'fallback';
+        $raw_relays = isset($_POST['i8_fetch_relay_url']) ? sanitize_textarea_field(wp_unslash($_POST['i8_fetch_relay_url'])) : '';
+        $relay_lines = preg_split('/[\r\n]+/', $raw_relays);
+        $clean_relays = array();
+        foreach ($relay_lines as $rl) {
+            $rl = trim($rl);
+            if (empty($rl)) {
+                continue;
+            }
+            // Preserve {url} placeholder across esc_url_raw()
+            $has_placeholder = (strpos($rl, '{url}') !== false);
+            $rl_tmp = $has_placeholder ? str_replace('{url}', '__I8_URL_PLACEHOLDER__', $rl) : $rl;
+            $rl_clean = esc_url_raw($rl_tmp);
+            if (!empty($rl_clean)) {
+                $clean_relays[] = $has_placeholder ? str_replace('__I8_URL_PLACEHOLDER__', '{url}', $rl_clean) : $rl_clean;
+            }
+        }
+        $relay_url = implode("\n", array_unique($clean_relays));
+
+        update_option('i8_fetch_proxy_url', $proxy_url);
+        update_option('i8_fetch_proxy_mode', $proxy_mode);
+        update_option('i8_fetch_relay_url', $relay_url);
+        $proxy_updated = true;
+    }
+
+    $i8_fetch_proxy_url  = get_option('i8_fetch_proxy_url', '');
+    $i8_fetch_proxy_mode = get_option('i8_fetch_proxy_mode', 'fallback');
+    $i8_fetch_relay_url  = get_option('i8_fetch_relay_url', '');
+
     $daily_post_count = get_option('daily_post_count', 30);
     $start_cron_time = get_option('start_cron_time', '08:00');
     $end_cron_time = get_option('end_cron_time', '22:00');
@@ -467,6 +504,15 @@ function publisher_copoilot_setting_page_callback() {
             </div>
         <?php endif; ?>
 
+        <?php if ($proxy_updated): ?>
+            <div class="d-flex align-items-center gap-2 p-3 mb-4 rounded-xl" style="background-color: #f0fdf4; border: 1px solid #bbf7d0; color: #15803d; font-weight: 600; font-size: 14px;">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24">
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                </svg>
+                <span>تنظیمات پروکسی و سرور واسط با موفقیت ذخیره شد.</span>
+            </div>
+        <?php endif; ?>
+
         <!-- Section 1: License Activation Form -->
         <div class="i8-card mb-4" style="direction: rtl !important;">
             <h2 class="i8-card-title">
@@ -755,6 +801,44 @@ function publisher_copoilot_setting_page_callback() {
                 </div>
             </div>
         </form>
+
+        <!-- Section 3.5: Network / Proxy / Relay Settings -->
+        <div class="i8-card mt-4" style="direction: rtl !important;">
+            <h2 class="i8-card-title">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" class="text-primary">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                </svg>
+                عبور از محدودیت شبکه و پروکسی (برای منابع مسدودشده)
+            </h2>
+            <p class="text-slate-500 mb-3" style="font-size: 12.5px;">
+                اگر هاست سایت شما خارج از ایران است یا برخی خبرگزاری‌ها (مانند افکارنیوز) آی‌پی سرور شما را با خطای <code>cURL error 28: Connection timed out</code> مسدود کرده‌اند، می‌توانید یک پروکسی (HTTP/SOCKS5) یا آدرس سرور واسط (Relay) با آی‌پی ایران تنظیم کنید تا در صورت خطای اتصال، واکشی به‌صورت خودکار از آن مسیر انجام شود.
+            </p>
+            <form method="post" action="" class="m-0">
+                <?php wp_nonce_field('i8_proxy_settings_action', 'i8_proxy_settings_nonce'); ?>
+                <div class="row g-3">
+                    <div class="col-12 col-md-5">
+                        <label class="i8-label">آدرس پروکسی (HTTP / SOCKS5)</label>
+                        <input type="text" name="i8_fetch_proxy_url" value="<?php echo esc_attr($i8_fetch_proxy_url); ?>" placeholder="socks5://user:pass@1.2.3.4:1080" class="i8-input" style="direction: ltr; text-align: left; font-weight: 500;">
+                        <span class="i8-description">مثال: <code>http://ip:port</code> یا <code>socks5://user:pass@ip:port</code></span>
+                    </div>
+                    <div class="col-12 col-md-3">
+                        <label class="i8-label">نحوه استفاده از پروکسی</label>
+                        <select name="i8_fetch_proxy_mode" class="i8-input" style="text-align: right; font-weight: 500;">
+                            <option value="fallback" <?php selected($i8_fetch_proxy_mode, 'fallback'); ?>>هوشمند (فقط هنگام خطای اتصال)</option>
+                            <option value="always" <?php selected($i8_fetch_proxy_mode, 'always'); ?>>همیشه برای همه منابع</option>
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label class="i8-label">آدرس‌های سرور واسط / Relay (اختیاری - چند خطی)</label>
+                        <textarea name="i8_fetch_relay_url" rows="3" placeholder="https://iran-server1.com/fetch-relay.php?token=KEY&amp;url=&#10;https://iran-server2.com/fetch-relay.php?token=KEY&amp;url=" class="i8-input" style="direction: ltr; text-align: left; font-weight: 500; font-size: 12px; line-height: 1.5;"><?php echo esc_textarea($i8_fetch_relay_url); ?></textarea>
+                        <span class="i8-description">در هر خط یک آدرس وارد کنید. در صورت خطای اولی، به‌صورت خودکار سراغ بعدی می‌رود (پشتیبانی از <code>?url=</code> یا <code>{url}</code>).</span>
+                    </div>
+                </div>
+                <div class="mt-3">
+                    <button type="submit" class="btn btn-icon-primary btn-icon w-auto px-4" style="height: 40px;">ذخیره تنظیمات شبکه</button>
+                </div>
+            </form>
+        </div>
 
         <!-- Section 4: Client-Side Resource Activation Management -->
         <?php

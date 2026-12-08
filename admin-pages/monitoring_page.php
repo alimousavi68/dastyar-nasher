@@ -264,7 +264,7 @@ function display_monitoring_page()
                     </div>
                     <div class="d-flex flex-column">
                         <span class="text-slate-500" style="font-size: 13px; font-weight: 500;">منابع بدون خطا</span>
-                        <span class="text-slate-800 fw-bolder mt-1" style="font-size: 18px;"><?php echo i8_to_persian_num(count($all_resources) - count($active_errors)); ?> منبع</span>
+                        <span class="text-slate-800 fw-bolder mt-1" style="font-size: 18px;"><?php echo i8_to_persian_num(max(0, count($all_resources) - count($active_errors))); ?> منبع</span>
                     </div>
                 </div>
             </div>

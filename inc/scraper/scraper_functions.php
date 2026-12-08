@@ -90,8 +90,15 @@ function check_post_link_status($encoded_url)
     curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
     curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36');
 
+    // در صورت تنظیم حالت always، پروکسی را اعمال کن
+    $used_proxy = false;
+    if (function_exists('i8_apply_curl_proxy')) {
+        $used_proxy = i8_apply_curl_proxy($ch, false);
+    }
+
     // اجرای درخواست
     $content = curl_exec($ch);
+    $curl_errno = curl_errno($ch);
 
     // دریافت اطلاعات مربوط به URL نهایی و وضعیت HTTP
     $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -99,6 +106,40 @@ function check_post_link_status($encoded_url)
 
     // بستن cURL
     curl_close($ch);
+
+    // Fallback به پروکسی در صورت خطای اتصال/تایم‌اوت
+    if (($content === false || $curl_errno !== 0 || $http_code == 0) && !$used_proxy && function_exists('i8_apply_curl_proxy')) {
+        $ch2 = curl_init();
+        curl_setopt($ch2, CURLOPT_URL, $encoded_url);
+        curl_setopt($ch2, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch2, CURLOPT_FOLLOWLOCATION, true);
+        curl_setopt($ch2, CURLOPT_MAXREDIRS, 5);
+        curl_setopt($ch2, CURLOPT_HEADER, true);
+        curl_setopt($ch2, CURLOPT_NOBODY, false);
+        curl_setopt($ch2, CURLOPT_CONNECTTIMEOUT, 15);
+        curl_setopt($ch2, CURLOPT_TIMEOUT, 25);
+        curl_setopt($ch2, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+        curl_setopt($ch2, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch2, CURLOPT_SSL_VERIFYHOST, false);
+        curl_setopt($ch2, CURLOPT_USERAGENT, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36');
+        if (i8_apply_curl_proxy($ch2, true)) {
+            $content   = curl_exec($ch2);
+            $http_code = curl_getinfo($ch2, CURLINFO_HTTP_CODE);
+            $final_url = curl_getinfo($ch2, CURLINFO_EFFECTIVE_URL);
+        }
+        curl_close($ch2);
+    }
+
+    // Fallback به لیست سرورهای واسط (Relay) در صورت عدم موفقیت مستقیم/پروکسی
+    if (($content === false || $http_code == 0) && function_exists('i8_fetch_via_relays')) {
+        $relay_code = 0;
+        $relay_body = i8_fetch_via_relays($encoded_url, $relay_code);
+        if ($relay_body !== false) {
+            $content   = $relay_body;
+            $http_code = $relay_code ?: 200;
+            $final_url = $encoded_url;
+        }
+    }
 
     // تحلیل پاسخ
     if ($http_code == 301 || $http_code == 302) {
@@ -231,15 +272,55 @@ function fetch_html_with_curl($url)
     curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
     curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
 
+    $used_proxy = false;
+    if (function_exists('i8_apply_curl_proxy')) {
+        $used_proxy = i8_apply_curl_proxy($ch, false);
+    }
+
     // اجرای درخواست
     $raw_response = curl_exec($ch);
+    $curl_errno = curl_errno($ch);
+    $http_code = intval(curl_getinfo($ch, CURLINFO_HTTP_CODE));
     $header_size = curl_getinfo($ch, CURLINFO_HEADER_SIZE);
 
     // بستن ارتباط cURL
     curl_close($ch);
 
-    if ($raw_response === false) {
-        return '';
+    if (($raw_response === false || $curl_errno !== 0 || $http_code >= 400 || $http_code === 0) && !$used_proxy && function_exists('i8_apply_curl_proxy')) {
+        $ch2 = curl_init();
+        curl_setopt($ch2, CURLOPT_URL, $encodedUrl);
+        curl_setopt($ch2, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch2, CURLOPT_FOLLOWLOCATION, true);
+        curl_setopt($ch2, CURLOPT_HTTPHEADER, $selectedHeaders);
+        curl_setopt($ch2, CURLOPT_CONNECTTIMEOUT, 15);
+        curl_setopt($ch2, CURLOPT_TIMEOUT, 30);
+        curl_setopt($ch2, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+        curl_setopt($ch2, CURLOPT_HEADER, true);
+        curl_setopt($ch2, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+        curl_setopt($ch2, CURLOPT_ENCODING, "");
+        curl_setopt($ch2, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch2, CURLOPT_SSL_VERIFYHOST, false);
+        if (i8_apply_curl_proxy($ch2, true)) {
+            $raw_response = curl_exec($ch2);
+            $curl_errno = curl_errno($ch2);
+            $http_code = intval(curl_getinfo($ch2, CURLINFO_HTTP_CODE));
+            $header_size = curl_getinfo($ch2, CURLINFO_HEADER_SIZE);
+        }
+        curl_close($ch2);
+    }
+
+    // Fallback to Relay URLs (failover) if configured and direct/proxy failed or blocked
+    if ($raw_response === false || $curl_errno !== 0 || $http_code >= 400 || $http_code === 0) {
+        if (function_exists('i8_fetch_via_relays')) {
+            $relay_code = 0;
+            $relay_body = i8_fetch_via_relays($encodedUrl, $relay_code);
+            if ($relay_body !== false) {
+                return $relay_body;
+            }
+        }
+        if ($raw_response === false || $curl_errno !== 0) {
+            return '';
+        }
     }
 
     // جداسازی body از headers - مشکل اصلی: CURLOPT_HEADER=true باعث می‌شد headers با body مخلوط شوند
