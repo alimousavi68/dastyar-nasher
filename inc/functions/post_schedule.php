@@ -99,6 +99,10 @@ function i8_process_queue() {
     global $wpdb;
     $table = $wpdb->prefix . 'pc_post_schedule';
 
+    if (function_exists('i8_is_license_valid_locally') && !i8_is_license_valid_locally()) {
+        return;
+    }
+
     // Locking mechanism to prevent race conditions
     $lock_key = 'i8_queue_processing_lock';
     if (get_transient($lock_key)) {

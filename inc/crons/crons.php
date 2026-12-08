@@ -65,7 +65,12 @@ add_action('custom_rss_parser_event', 'custom_rss_parser_run');
 // Function to parse and store RSS feed data via Async Queue
 function custom_rss_parser_run()
 {
-    $feeds_list = get_resources_details();
+    if (function_exists('i8_is_license_valid_locally') && !i8_is_license_valid_locally()) {
+        error_log('i8: Skipping RSS parser run because license is inactive or expired.');
+        return;
+    }
+
+    $feeds_list = function_exists('i8_get_active_resources_details') ? i8_get_active_resources_details() : get_resources_details();
 
     if ($feeds_list):
         foreach ($feeds_list as $feed):
@@ -113,6 +118,11 @@ add_action('i8_action_crawl_feed', 'i8_crawl_single_feed', 10, 1);
 function i8_crawl_single_feed($feed_id) {
     global $wpdb;
     $feed_id = intval($feed_id);
+
+    if (function_exists('i8_is_resource_enabled') && !i8_is_resource_enabled($feed_id)) {
+        error_log('i8: Skipping crawl for disabled resource ID: ' . $feed_id);
+        return 0;
+    }
     
     // گرفتن اطلاعات فید
     $table_name = $wpdb->prefix . 'custom_resource_details';
