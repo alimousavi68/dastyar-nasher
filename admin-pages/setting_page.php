@@ -1233,7 +1233,7 @@ function publisher_copoilot_setting_page_callback() {
 
             // Relay PHP download & guide modal
             var i8RelayPhpTemplate = [
-                '<?php',
+                '<' + '?php',
                 '// کلید امنیتی دلخواه خودتان (حتماً تغییر دهید)',
                 '$SECRET = \'CHANGE_THIS_SECRET_TOKEN\';',
                 '',
